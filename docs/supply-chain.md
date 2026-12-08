@@ -36,7 +36,7 @@ changes to the build files.
 5. `status` updates the README tables and [Security status](security-status.md). It
    keeps an issue open for each High or Critical finding that has a fix. It also
    opens one when Wolfi is more than a week behind on Grype or Syft.
-6. `cleanup` deletes all but the three newest builds of each variant.
+6. `cleanup` deletes all but the current and the previous build of each variant.
 
 If a Trivy build fails, the night's image uses the last released package and the
 run is marked as failed. The databases stay current that way.

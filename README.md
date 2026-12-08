@@ -18,15 +18,18 @@ rebuilt every night when a tool, a database or a Wolfi package has changed.
 ## Image tags
 
 <!-- image-tags:start -->
-| Moving tag | Fixed tags | Trivy | Grype | Syft | Trivy Java database | Base |
-|---|---|---|---|---|---|---|
-| `latest` | `YYYYMMDD.HHMM` | 0.77.0 | 0.122.1 | 1.57.2 | Yes | Wolfi |
-| `slim` | `YYYYMMDD.HHMM-slim` | 0.77.0 | 0.122.1 | 1.57.2 | No | Wolfi |
+| Tag | Trivy | Grype | Syft | Trivy Java database | Base |
+|---|---|---|---|---|---|
+| `latest` | 0.77.0 | 0.122.1 | 1.57.2 | Yes | Wolfi |
+| `slim` | 0.77.0 | 0.122.1 | 1.57.2 | No | Wolfi |
 <!-- image-tags:end -->
 
-Every tag has the Trivy vulnerability database, the Trivy checks bundle and the
-Grype database. A fixed tag is named after its build time in UTC and never moves.
-The three newest of each variant are kept.
+Both have the Trivy vulnerability database, the Trivy checks bundle and the Grype
+database. They move to each new build.
+
+Each build also has a dated tag in UTC such as `20261208.2004` or
+`20261208.2004-slim`. Only the current and the previous build are kept. Use the
+dated tag to go back one build and not as a permanent pin.
 
 Use `latest` if anything you scan may contain Java archives (JAR, WAR, EAR).
 In `slim`, Trivy fails with `The first run cannot skip downloading Java DB`

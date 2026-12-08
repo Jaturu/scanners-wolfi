@@ -538,7 +538,7 @@ jobs:
     permissions:
       packages: write
     env:
-      KEEP: 3
+      KEEP: 2
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Prune old builds
