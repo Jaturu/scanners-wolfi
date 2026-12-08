@@ -51,7 +51,7 @@ def test_a_finding_of_both_scanners_is_listed_once(repo, tmp_path):
             "Grype and Trivy |") in page
     # The README has Grype's own counts.
     assert "| **`ghcr.io/jaturu/scanners:latest`** | **0** | **0** | **1** | **0** |" in readme
-    assert "| `latest` | `YYYYMMDD.HHMM` | 0.77.0 | 0.1.0 | 1.0.0 | Yes | Wolfi |" in readme
+    assert "| `latest` | 0.77.0 | 0.1.0 | 1.0.0 | Yes | Wolfi |" in readme
     assert readme.endswith("\nend\n")
     assert [i["title"] for i in json.loads((tmp_path / "issues.json").read_text())] == ["CVE-2026-1 in example.org/lib"]
 

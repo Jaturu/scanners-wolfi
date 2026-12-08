@@ -97,10 +97,10 @@ def security_table(own: tuple[int, ...], references: list[tuple[str, tuple[int, 
 def tags_table(versions: dict[str, str]) -> str:
     tools = " | ".join(versions[t].removeprefix("v") for t in ("trivy", "grype", "syft"))
     return "\n".join([
-        "| Moving tag | Fixed tags | Trivy | Grype | Syft | Trivy Java database | Base |",
-        "|---|---|---|---|---|---|---|",
-        f"| `latest` | `YYYYMMDD.HHMM` | {tools} | Yes | Wolfi |",
-        f"| `slim` | `YYYYMMDD.HHMM-slim` | {tools} | No | Wolfi |",
+        "| Tag | Trivy | Grype | Syft | Trivy Java database | Base |",
+        "|---|---|---|---|---|---|",
+        f"| `latest` | {tools} | Yes | Wolfi |",
+        f"| `slim` | {tools} | No | Wolfi |",
     ])
 
 
