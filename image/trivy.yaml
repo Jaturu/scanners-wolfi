@@ -23,7 +23,7 @@ environment:
       - busybox=1.38.0-r4
       - ca-certificates-bundle=20261118-r0
       - git=2.56.1-r4
-      - go-1.27=1.27.4-r0
+      - go-1.27=1.27.5-r0
   environment:
     # As in Trivy's goreleaser.yml. Modules are kept for the inputs archive.
     CGO_ENABLED: "0"

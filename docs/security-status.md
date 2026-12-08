@@ -1,6 +1,6 @@
 # Security status
 
-Grype and Trivy scanned `ghcr.io/jaturu/scanners:latest` for linux/amd64. Last updated 2026-12-08.
+Grype and Trivy scanned `ghcr.io/jaturu/scanners:latest` for linux/amd64 and linux/arm64. Last updated 2026-12-08.
 
 The nightly build scans each new image and rewrites this page when the findings change, or after a week. Each vulnerability is listed once, at the highest severity either scanner gives it.
 
