@@ -1,33 +1,61 @@
-# scanners
+# scanners-wolfi
 
-A container image with [Trivy](https://github.com/aquasecurity/trivy) and
-[Grype](https://github.com/anchore/grype) and their vulnerability databases
-already inside it, plus [Syft](https://github.com/anchore/syft) for SBOMs. CI jobs can scan without downloading databases at run time
-and without reaching upstream database servers.
+[![Nightly build](https://github.com/Jaturu/scanners-wolfi/actions/workflows/build.yml/badge.svg)](https://github.com/Jaturu/scanners-wolfi/actions/workflows/build.yml)
+[![Vulnerabilities](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Jaturu/scanners-wolfi/main/docs/security-status.json)](docs/security-status.md)
+[![Rescanned](https://img.shields.io/github/last-commit/Jaturu/scanners-wolfi/main?path=docs%2Fsecurity-status.md&label=rescanned)](docs/security-status.md)
+[![Signed](https://img.shields.io/badge/signed-cosign%20keyless-blue)](docs/supply-chain.md#verifying-an-image)
 
-The image is rebuilt nightly, but only when something it is built from has
-changed: a new Trivy, Grype or Syft release, a new database, or a new base image.
+A container image on [Wolfi](https://wolfi.dev) with
+[Trivy](https://github.com/aquasecurity/trivy),
+[Grype](https://github.com/anchore/grype) and
+[Syft](https://github.com/anchore/syft). The vulnerability databases are already
+inside it. CI jobs can scan without downloading them and without reaching
+upstream servers.
 
-## Tags
+The image is published as `ghcr.io/jaturu/scanners` for amd64 and arm64. It is
+rebuilt every night when a tool, a database or a Wolfi package has changed.
 
-| Tag | Contents |
-|---|---|
-| `latest` | Trivy, Grype, Syft, Trivy vulnerability DB, Trivy Java DB, Trivy checks bundle, Grype DB |
-| `slim` | Same as `latest` without the Trivy Java DB |
-| `YYYYMMDD.HHMM` | A specific `latest` build (UTC build time) |
-| `YYYYMMDD.HHMM-slim` | A specific `slim` build |
+## Image tags
 
-Images are published for `linux/amd64` and `linux/arm64` at
-`ghcr.io/jaturu/scanners`. Only the three most recent dated builds of each
-variant are kept.
+<!-- image-tags:start -->
+| Moving tag | Fixed tags | Trivy | Grype | Syft | Trivy Java database | Base |
+|---|---|---|---|---|---|---|
+| `latest` | `YYYYMMDD.HHMM` | 0.77.0 | 0.122.1 | 1.57.2 | Yes | Wolfi |
+| `slim` | `YYYYMMDD.HHMM-slim` | 0.77.0 | 0.122.1 | 1.57.2 | No | Wolfi |
+<!-- image-tags:end -->
+
+Every tag has the Trivy vulnerability database, the Trivy checks bundle and the
+Grype database. A fixed tag is named after its build time in UTC and never moves.
+The three newest of each variant are kept.
 
 Use `latest` if anything you scan may contain Java archives (JAR, WAR, EAR).
 In `slim`, Trivy fails with `The first run cannot skip downloading Java DB`
 when it finds one. Grype works the same in both variants.
 
-Approximate size on disk: `latest` 9 GB, `slim` 6.4 GB. Layers are zstd
+`latest` takes about 9.6 GB on disk and `slim` about 7 GB. Layers are zstd
 compressed, so the download is much smaller. Pulling requires Docker 23 or
 newer, or containerd 1.5 or newer.
+
+## Security
+
+Every image is signed with cosign (keyless) and published with SBOMs, scan
+reports and provenance. [Supply chain](docs/supply-chain.md) has the commands to
+verify one.
+
+Trivy is built from source here, because Wolfi no longer packages it. Each build
+is repeated offline before it is released, and
+[Rebuilding](docs/rebuilding.md) shows how to do that yourself.
+
+<!-- security-table:start -->
+| Image | Critical | High | Medium | Low |
+|---|---|---|---|---|
+| **`ghcr.io/jaturu/scanners:latest`** | **0** | **1** | **0** | **0** |
+| `ghcr.io/aquasecurity/trivy:0.77.0` | 0 | 3 | 7 | 0 |
+| `ghcr.io/anchore/grype:v0.122.1` | 0 | 1 | 1 | 0 |
+| `ghcr.io/anchore/syft:v1.57.2` | 0 | 1 | 1 | 0 |
+
+Known vulnerabilities for linux/amd64 found by Grype on 2026-12-08. Each one counts once. The first row has all three tools, and `slim` has the same packages. The others are the images each project publishes for its own tool. [Full findings](docs/security-status.md) from Grype and Trivy.
+<!-- security-table:end -->
 
 ## Usage
 
@@ -54,7 +82,15 @@ docker run --rm -v "$PWD:/work" ghcr.io/jaturu/scanners:latest \
   grype docker-archive:/work/myapp.tar
 ```
 
-The image sets these so both tools stay offline:
+Syft needs no database. An SBOM it writes can go straight to Grype:
+
+```sh
+docker run --rm -v "$PWD:/work" ghcr.io/jaturu/scanners:latest \
+  sh -c 'syft docker-archive:/work/myapp.tar -o cyclonedx-json=/work/sbom.json \
+    && grype sbom:/work/sbom.json'
+```
+
+The image sets these so the tools stay offline:
 
 ```
 TRIVY_CACHE_DIR=/opt/scanners/trivy
@@ -67,16 +103,9 @@ GRYPE_CHECK_FOR_APP_UPDATE=false
 SYFT_CHECK_FOR_APP_UPDATE=false
 ```
 
-Syft needs no database. An SBOM it writes can go straight to Grype:
-
-```sh
-docker run --rm -v "$PWD:/work" ghcr.io/jaturu/scanners:latest \
-  sh -c 'syft docker-archive:/work/myapp.tar -o cyclonedx-json=/work/sbom.json \
-    && grype sbom:/work/sbom.json'
-```
-
 The image runs as any UID. Trivy writes its scan cache under
-`/opt/scanners/trivy`, which is world-writable.
+`/opt/scanners/trivy`, which is world-writable. The image has bash and BusyBox
+but no package manager.
 
 ## Limits
 
@@ -88,33 +117,23 @@ The image runs as any UID. Trivy writes its scan cache under
   Trivy releases expect. A future Trivy release that moves to a new major
   version needs `TRIVY_CHECKS_REPO` in the Dockerfile updated.
 
-## How it is built
+## Documentation
 
-`.github/workflows/build.yml` runs nightly and on changes to the build files.
+- [Supply chain](docs/supply-chain.md): how the image is built, signed and verified
+- [Rebuilding](docs/rebuilding.md): build the Trivy package again and compare hashes
+- [Security status](docs/security-status.md): findings in the current image
 
-1. `check` resolves every input to an exact version: tool release tags, the
-   base image digest, the Trivy DB and checks bundle digests, and the Grype
-   DB archive with its checksum. A hash of those inputs is compared with the
-   `io.scanners.fingerprint` label on the published image. A variant whose
-   hash is unchanged is skipped.
-2. `build` runs on a native amd64 runner and a native arm64 runner. Each
-   builds with the pinned inputs and pushes by digest.
-3. `publish` combines the two architectures under the dated tag, then moves
-   `latest` or `slim`.
-4. `cleanup` deletes builds older than the newest three per variant.
-
-The database layers are reproducible. When a database has not changed
-between builds, its layer digest stays the same, so registries and runners
-reuse it.
-
-`workflow_dispatch` takes a `force` input to rebuild both variants.
-
-## Building locally
+## Development
 
 ```sh
-docker buildx build --target slim -t scanners:slim .
-docker buildx build --target full -t scanners:full .
+image/build.sh load                  # scanners:slim and scanners:full for this machine
+tests/image-test.sh slim scanners:slim
+tests/image-test.sh full scanners:full
+pip install -r requirements-dev.txt && pytest
 ```
 
-Local builds download the latest databases without pinning. Docker caches
-the download step, so add `--no-cache-filter db` to fetch new databases.
+Local builds need Docker and `jq`. They download the latest databases without
+pinning. Docker caches that step, so run `docker builder prune` to fetch new ones.
+
+`build.yml` can be run by hand with `force` to rebuild both variants. On a branch
+it builds, tests and scans but publishes nothing.

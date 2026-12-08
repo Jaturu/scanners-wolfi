@@ -1,0 +1,48 @@
+# Trivy from source. Public Wolfi stopped packaging it in June 2026.
+# The nightly build updates the version, the commit and the pinned packages.
+package:
+  name: trivy
+  version: "0.77.0"
+  epoch: 0
+  description: Vulnerability and misconfiguration scanner
+  copyright:
+    - license: Apache-2.0
+
+vars:
+  # The commit the release tag points to.
+  commit: 4443afacf0ed5869ea54462418ba06d9aaecdc0d
+
+environment:
+  contents:
+    repositories:
+      - https://packages.wolfi.dev/os
+    keyring:
+      - https://packages.wolfi.dev/os/wolfi-signing.rsa.pub
+    # Pinned, so the apk can be rebuilt. Go is the version line in Trivy's go.mod.
+    packages:
+      - busybox=1.38.0-r4
+      - ca-certificates-bundle=20261118-r0
+      - git=2.56.1-r4
+      - go-1.27=1.27.5-r0
+  environment:
+    # As in Trivy's goreleaser.yml. Modules are kept for the inputs archive.
+    CGO_ENABLED: "0"
+    GOMODCACHE: /var/cache/melange/gomod
+    GOTOOLCHAIN: local
+    GOFLAGS: -modcacherw
+
+pipeline:
+  - uses: git-checkout
+    with:
+      repository: https://github.com/aquasecurity/trivy.git
+      tag: v${{package.version}}
+      expected-commit: ${{vars.commit}}
+      destination: trivy
+
+  - working-directory: trivy
+    runs: |
+      mkdir -p "${{targets.destdir}}/usr/bin" "${{targets.destdir}}/usr/share/licenses/trivy"
+      go build -trimpath -o "${{targets.destdir}}/usr/bin/trivy" \
+        -ldflags "-s -w -extldflags '-static' -X github.com/aquasecurity/trivy/pkg/version/app.ver=${{package.version}}" \
+        ./cmd/trivy
+      install -m 0644 LICENSE "${{targets.destdir}}/usr/share/licenses/trivy/LICENSE"

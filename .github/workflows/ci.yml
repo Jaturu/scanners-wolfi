@@ -1,0 +1,25 @@
+name: ci
+
+# Script checks for pull requests. build.yml tests the images.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - run: shellcheck -S warning image/*.sh tests/*.sh
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - run: |
+          python -m pip install --quiet --require-hashes -r requirements-dev.txt
+          pytest -q
+          ruff check scripts tests
