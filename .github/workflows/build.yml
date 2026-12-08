@@ -1,5 +1,8 @@
 name: build-scanners
 
+# Every night: builds Trivy if it has an update, assembles the Wolfi base with the
+# newest packages, then adds the databases. A variant only builds when its inputs
+# changed. Run by hand on a branch it builds, tests and scans but publishes nothing.
 on:
   schedule:
     - cron: "17 1 * * *"
@@ -14,7 +17,9 @@ on:
     branches: [main]
     paths:
       - Dockerfile
+      - image/**
       - .github/workflows/build.yml
+      - .github/workflows/trivy.yml
 
 permissions:
   contents: read
@@ -23,16 +28,33 @@ concurrency:
   group: scanners
   cancel-in-progress: false
 
+env:
+  IMAGE: ghcr.io/jaturu/scanners
+  COSIGN_VERSION: v3.1.2
+  ORAS_VERSION: 1.3.3
+
 jobs:
+  trivy:
+    uses: ./.github/workflows/trivy.yml
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+
   # Pins every build input and compares its fingerprint with the label on the
-  # published floating tag. A variant only builds when its inputs changed.
-  check:
-    runs-on: ubuntu-latest
+  # published floating tag. If Trivy's build failed, the last release is used, so
+  # the databases stay fresh.
+  base:
+    needs: trivy
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read
+      attestations: read
     outputs:
-      image: ${{ steps.in.outputs.image }}
+      digest: ${{ steps.base.outputs.digest }}
       stamp: ${{ steps.in.outputs.stamp }}
       build_args: ${{ steps.in.outputs.build_args }}
       fp_slim: ${{ steps.fp.outputs.slim }}
@@ -48,24 +70,66 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Upstream repos come from the Dockerfile ARG defaults, pinned here by digest.
-      - name: Resolve and pin upstream inputs
-        id: in
+      - name: Download the new Trivy apks
+        if: needs.trivy.result == 'success' && needs.trivy.outputs.built == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: trivy-*
+          path: image/out
+          merge-multiple: true
+
+      - name: Download the released Trivy apks
+        if: needs.trivy.result != 'success' || needs.trivy.outputs.built != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          tag="$(gh release list --limit 1 --json tagName --jq '.[0].tagName')"
+          [ -n "$tag" ] || { echo "no Trivy release yet" >&2; exit 1; }
+          gh release download "$tag" --dir assets
+          (cd assets && sha256sum --ignore-missing -c SHA256SUMS)
+          for arch in x86_64 aarch64; do
+            for f in "$tag.$arch.apk" "APKINDEX.$arch.tar.gz" "melange-$arch.rsa.pub"; do
+              gh attestation verify "assets/$f" --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/trivy.yml"
+            done
+            mkdir -p "image/out/packages/$arch"
+            mv "assets/$tag.$arch.apk" "image/out/packages/$arch/$tag.apk"
+            mv "assets/APKINDEX.$arch.tar.gz" "image/out/packages/$arch/APKINDEX.tar.gz"
+            mv "assets/melange-$arch.rsa.pub" image/out/
+          done
+
+      - name: Assemble the base image
+        id: base
+        run: |
+          set -euo pipefail
+          image/build.sh lock x86_64,aarch64
+          image/build.sh base x86_64,aarch64
+          echo "digest=$(cat image/out/base.digest)" >> "$GITHUB_OUTPUT"
+
+      # The build jobs assemble the base again from these and compare digests.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: base
+          path: |
+            image/out/packages/
+            image/out/melange-*.rsa.pub
+            image/out/scanners.apko.yaml
+            image/out/scanners.lock.json
+            image/out/sbom/
+          if-no-files-found: error
+          retention-days: 1
+
+      # Database repos come from the Dockerfile ARG defaults, pinned here by digest.
+      - name: Resolve and pin the databases
+        id: in
+        run: |
+          set -euo pipefail
           arg() { sed -n "s/^ARG $1=//p" Dockerfile; }
           pin() { echo "${1%:*}@$(docker buildx imagetools inspect "$1" --format '{{json .Manifest.Digest}}' | tr -d '"')"; }
-          trivy=$(gh api repos/aquasecurity/trivy/releases/latest --jq .tag_name)
-          grype=$(gh api repos/anchore/grype/releases/latest --jq .tag_name)
-          syft=$(gh api repos/anchore/syft/releases/latest --jq .tag_name)
           g=$(curl -fsS https://grype.anchore.io/databases/v6/latest.json)
           args=$(cat <<EOF
-          TRIVY_VERSION=${trivy#v}
-          GRYPE_VERSION=${grype}
-          SYFT_VERSION=${syft}
-          BASE_IMAGE=$(pin "$(arg BASE_IMAGE)")
+          $(image/build.sh versions)
           TRIVY_DB_REPO=$(pin "$(arg TRIVY_DB_REPO)")
           TRIVY_JAVA_DB_REPO=$(pin "$(arg TRIVY_JAVA_DB_REPO)")
           TRIVY_CHECKS_REPO=$(pin "$(arg TRIVY_CHECKS_REPO)")
@@ -74,7 +138,6 @@ jobs:
           )
           echo "$args"
           {
-            echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/scanners"
             echo "stamp=$(date -u +%Y%m%d.%H%M)"
             echo "build_args<<EOF"; echo "$args"; echo "EOF"
           } >> "$GITHUB_OUTPUT"
@@ -83,9 +146,10 @@ jobs:
         id: fp
         env:
           ARGS: ${{ steps.in.outputs.build_args }}
+          BASE: ${{ steps.base.outputs.digest }}
         run: |
           set -euo pipefail
-          slim=$( { grep -v '^TRIVY_JAVA_DB_REPO=' <<<"$ARGS"
+          slim=$( { echo "$BASE"; grep -v '^TRIVY_JAVA_DB_REPO=' <<<"$ARGS"
                     sha256sum Dockerfile .github/workflows/build.yml; } | sha256sum | cut -d' ' -f1)
           full=$( { echo "$slim"; grep '^TRIVY_JAVA_DB_REPO=' <<<"$ARGS"; } | sha256sum | cut -d' ' -f1)
           echo "slim=$slim" | tee -a "$GITHUB_OUTPUT"
@@ -94,7 +158,6 @@ jobs:
       - name: Compare with published images
         id: cmp
         env:
-          IMAGE: ${{ steps.in.outputs.image }}
           FP_SLIM: ${{ steps.fp.outputs.slim }}
           FP_FULL: ${{ steps.fp.outputs.full }}
           FORCE: ${{ inputs.force || false }}
@@ -118,17 +181,21 @@ jobs:
           echo "slim=$(decide "$cur_slim" "$FP_SLIM")" | tee -a "$GITHUB_OUTPUT"
           echo "full=$(decide "$cur_full" "$FP_FULL")" | tee -a "$GITHUB_OUTPUT"
 
-  # One native runner per architecture: builds and pushes by digest.
+  # One native runner per architecture: builds, pushes by digest, tests and scans.
   build:
-    needs: check
-    if: needs.check.outputs.build_slim == 'true' || needs.check.outputs.build_full == 'true'
+    needs: base
+    if: >-
+      !cancelled() && needs.base.result == 'success' &&
+      (needs.base.outputs.build_slim == 'true' || needs.base.outputs.build_full == 'true')
     strategy:
       fail-fast: true
       matrix:
         include:
           - platform: linux/amd64
-            runner: ubuntu-latest
+            arch: x86_64
+            runner: ubuntu-24.04
           - platform: linux/arm64
+            arch: aarch64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -136,18 +203,38 @@ jobs:
       packages: write
     timeout-minutes: 60
     env:
-      IMAGE: ${{ needs.check.outputs.image }}
-      BUILD_SLIM: ${{ needs.check.outputs.build_slim }}
-      BUILD_FULL: ${{ needs.check.outputs.build_full }}
+      BUILD_SLIM: ${{ needs.base.outputs.build_slim }}
+      BUILD_FULL: ${{ needs.base.outputs.build_full }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0   # the Dockerfile's last change
 
       - name: Derive platform slug and SOURCE_DATE_EPOCH
         run: |
           p="${{ matrix.platform }}"
           echo "SLUG=${p//\//-}" >> "$GITHUB_ENV"
           # Constant across nightly runs, so unchanged files produce identical layers.
-          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct -- Dockerfile)" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: base
+          path: image/out
+
+      - name: Assemble the base image again and compare
+        id: base
+        env:
+          EXPECTED: ${{ needs.base.outputs.digest }}
+        run: |
+          set -euo pipefail
+          image/build.sh base x86_64,aarch64
+          if [ "$(cat image/out/base.digest)" != "$EXPECTED" ]; then
+            echo "the base image is not reproducible, expected $EXPECTED" >&2; exit 1
+          fi
+          manifest="$(jq -er --arg a "${{ matrix.platform }}" \
+            '.manifests[] | select("linux/" + .platform.architecture == $a) | .digest' image/out/base/index.json)"
+          echo "context=base=oci-layout://$PWD/image/out/base@$manifest" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
@@ -166,8 +253,11 @@ jobs:
           target: slim
           platforms: ${{ matrix.platform }}
           provenance: false
-          build-args: ${{ needs.check.outputs.build_args }}
-          labels: io.scanners.fingerprint=${{ needs.check.outputs.fp_slim }}
+          build-contexts: ${{ steps.base.outputs.context }}
+          build-args: ${{ needs.base.outputs.build_args }}
+          labels: |
+            io.scanners.fingerprint=${{ needs.base.outputs.fp_slim }}
+            org.opencontainers.image.revision=${{ github.sha }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,compression=zstd,force-compression=true
 
       # Same builder and build args as slim, so the shared stages come from cache.
@@ -180,9 +270,45 @@ jobs:
           target: full
           platforms: ${{ matrix.platform }}
           provenance: false
-          build-args: ${{ needs.check.outputs.build_args }}
-          labels: io.scanners.fingerprint=${{ needs.check.outputs.fp_full }}
+          build-contexts: ${{ steps.base.outputs.context }}
+          build-args: ${{ needs.base.outputs.build_args }}
+          labels: |
+            io.scanners.fingerprint=${{ needs.base.outputs.fp_full }}
+            org.opencontainers.image.revision=${{ github.sha }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,compression=zstd,force-compression=true
+
+      - name: Test the images
+        env:
+          SLIM: ${{ steps.slim.outputs.digest }}
+          FULL: ${{ steps.full.outputs.digest }}
+        run: |
+          set -euo pipefail
+          df -h /
+          [ -z "$SLIM" ] || tests/image-test.sh slim "$IMAGE@$SLIM"
+          [ -z "$FULL" ] || tests/image-test.sh full "$IMAGE@$FULL"
+
+      # The new image scans its own base, which has every package. The layers on
+      # top are only databases. Findings are reported and never block.
+      - name: Scan
+        env:
+          DIGEST: ${{ steps.full.outputs.digest || steps.slim.outputs.digest }}
+          ARGS: ${{ needs.base.outputs.build_args }}
+        run: |
+          set -euo pipefail
+          mkdir reports
+          run() { docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" "$IMAGE@$DIGEST" "$@"; }
+          run syft oci-dir:image/out/base --platform "${{ matrix.platform }}" --quiet \
+            --output "cyclonedx-json@1.5=reports/sbom.cyclonedx.$SLUG.json"
+          run grype "sbom:reports/sbom.cyclonedx.$SLUG.json" --output json --file "reports/grype-report.$SLUG.json"
+          run trivy sbom --format json --output "reports/trivy-report.$SLUG.json" "reports/sbom.cyclonedx.$SLUG.json"
+          if [ "$SLUG" = linux-amd64 ]; then
+            # Each project's own image, for the README table.
+            version() { sed -n "s/^$1_VERSION=//p" <<<"$ARGS"; }
+            for ref in "aquasecurity/trivy:$(version TRIVY)" "anchore/grype:$(version GRYPE)" "anchore/syft:$(version SYFT)"; do
+              run grype "registry:ghcr.io/$ref" --platform linux/amd64 --output json --file "reports/reference.${ref//[\/:]/_}.json"
+              echo "ghcr.io/$ref=reports/reference.${ref//[\/:]/_}.json" >> reports/references.txt
+            done
+          fi
 
       - name: Export digests
         env:
@@ -200,15 +326,36 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Runs once both architectures pushed: merges digests, tags, promotes.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: reports-${{ env.SLUG }}
+          path: reports/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Runs once both architectures passed: merges digests, signs, then moves the tag.
   publish:
-    needs: [check, build]
-    runs-on: ubuntu-latest
+    name: publish ${{ matrix.variant }}
+    needs: [base, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/main' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: slim
+            suffix: -slim
+            floating: slim
+          - variant: full
+            suffix: ""
+            floating: latest
+    runs-on: ubuntu-24.04
     permissions:
+      contents: read
       packages: write
+      id-token: write
+      attestations: write
     env:
-      IMAGE: ${{ needs.check.outputs.image }}
-      STAMP: ${{ needs.check.outputs.stamp }}
+      TAG: ${{ needs.base.outputs.stamp }}${{ matrix.suffix }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
@@ -224,31 +371,173 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Merge, tag, and promote
+      - name: Merge both platforms under the dated tag
+        id: merge
         working-directory: /tmp/digests
         run: |
           set -euo pipefail
-          ls -l
-          publish() {  # variant, dated tag, floating tag
-            local refs=() f
-            for f in "$1"-*; do [ -e "$f" ] && refs+=("$IMAGE@$(cat "$f")"); done
-            [ "${#refs[@]}" -eq 0 ] && return 0
-            [ "${#refs[@]}" -eq 2 ] || { echo "$1: expected 2 platform digests, got ${#refs[@]}" >&2; exit 1; }
-            docker buildx imagetools create -t "$IMAGE:$2" "${refs[@]}"
-            docker buildx imagetools create -t "$IMAGE:$3" "$IMAGE:$2"
-          }
-          publish slim "$STAMP-slim" slim
-          publish full "$STAMP" latest
+          refs=()
+          for f in "${{ matrix.variant }}"-*; do [ -e "$f" ] && refs+=("$IMAGE@$(cat "$f")"); done
+          if [ "${#refs[@]}" -eq 0 ]; then echo "${{ matrix.variant }} is unchanged"; exit 0; fi
+          [ "${#refs[@]}" -eq 2 ] || { echo "expected 2 platform digests, got ${#refs[@]}" >&2; exit 1; }
+          docker buildx imagetools create -t "$IMAGE:$TAG" "${refs[@]}"
+          digest="$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          echo "digest=$digest" | tee -a "$GITHUB_OUTPUT"
 
-  # Keeps the newest KEEP builds per variant; deletes every other version,
-  # including per-arch manifests of pruned builds and leftovers of failed runs.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+        if: steps.merge.outputs.digest
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128  # v2.0.4
+        if: steps.merge.outputs.digest
+        with:
+          version: ${{ env.ORAS_VERSION }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: steps.merge.outputs.digest
+        with:
+          name: base
+          path: /tmp/base
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        if: steps.merge.outputs.digest
+        with:
+          path: /tmp/reports
+          pattern: reports-*
+          merge-multiple: true
+
+      # cosign 3 signs to an OCI referrer the registry needs a moment to serve.
+      - name: Sign and verify (keyless, recursive)
+        if: steps.merge.outputs.digest
+        timeout-minutes: 5
+        env:
+          DIGEST: ${{ steps.merge.outputs.digest }}
+          COSIGN_EXPERIMENTAL: 1
+        run: |
+          cosign sign --yes --recursive "$IMAGE@$DIGEST"
+          until cosign verify "$IMAGE@$DIGEST" \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/build.yml@refs/heads/main" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com; do
+            sleep 5
+          done
+
+      - name: Attach the SBOMs, lock file and scan reports
+        if: steps.merge.outputs.digest
+        working-directory: /tmp/reports
+        run: |
+          set -euo pipefail
+          cp /tmp/base/scanners.lock.json apko.lock.json
+          for pair in x86_64:linux-amd64 aarch64:linux-arm64; do
+            slug="${pair#*:}"
+            ref="$IMAGE@$(cat "/tmp/digests/${{ matrix.variant }}-$slug")"
+            cosign attest --yes --type spdxjson --predicate "/tmp/base/sbom/sbom-${pair%%:*}.spdx.json" "$ref"
+            oras attach --artifact-type application/vnd.cyclonedx+json "$ref" \
+              "sbom.cyclonedx.$slug.json:application/vnd.cyclonedx+json"
+            oras attach --artifact-type application/vnd.security.vulnerability-report+json "$ref" \
+              "grype-report.$slug.json:application/vnd.security.vulnerability-report+json" \
+              "trivy-report.$slug.json:application/vnd.security.vulnerability-report+json"
+            oras attach --artifact-type application/vnd.apko.lock+json "$ref" apko.lock.json:application/json
+          done
+
+      - name: Build provenance attestation (GitHub)
+        if: steps.merge.outputs.digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.merge.outputs.digest }}
+          push-to-registry: true
+
+      - name: Promote
+        if: steps.merge.outputs.digest
+        env:
+          DIGEST: ${{ steps.merge.outputs.digest }}
+        run: docker buildx imagetools create -t "$IMAGE:${{ matrix.floating }}" "$IMAGE@$DIGEST"
+
+  # Rewrites the README tables, the badge and docs/security-status.md when the
+  # findings or versions changed. One issue stays open per fixable High or Critical.
+  status:
+    needs: [base, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARGS: ${{ needs.base.outputs.build_args }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: reports
+          pattern: reports-*
+          merge-multiple: true
+
+      - name: Render
+        run: |
+          set -euo pipefail
+          set --
+          while read -r ref; do set -- "$@" --reference "$ref"; done < reports/references.txt
+          for tool in TRIVY GRYPE SYFT; do
+            set -- "$@" --version "${tool,,}=$(sed -n "s/^${tool}_VERSION=//p" <<<"$ARGS")"
+          done
+          scripts/status.py --reports reports --issues "$RUNNER_TEMP/issues.json" "$@"
+
+      # Grype and Syft come from Wolfi. An upstream release that Wolfi still does
+      # not have after a week gets an issue too.
+      - name: Compare Grype and Syft with upstream
+        run: |
+          set -euo pipefail
+          for tool in grype syft; do
+            have="$(sed -n "s/^${tool^^}_VERSION=//p" <<<"$ARGS")"
+            read -r tag days < <(gh api "repos/anchore/$tool/releases/latest" \
+              --jq '[.tag_name, ((now - (.published_at | fromdate)) / 86400 | floor)] | join(" ")')
+            if [ "$tag" = "$have" ] || [ "$days" -lt 7 ]; then continue; fi
+            jq --arg t "Wolfi is behind on $tool" --arg b "Wolfi has $tool $have. Upstream released $tag $days days ago." \
+              '. + [{title: $t, body: $b}]' "$RUNNER_TEMP/issues.json" > "$RUNNER_TEMP/next.json"
+            mv "$RUNNER_TEMP/next.json" "$RUNNER_TEMP/issues.json"
+          done
+
+      - name: Commit the tables when they changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md docs/security-status.md docs/security-status.json
+          if git diff --cached --quiet; then echo "No change."; exit 0; fi
+          git commit -q -m "Update security status"
+          git push origin HEAD:main
+
+      # Matched by title. At most ten new ones per run.
+      - name: File and close issues
+        run: |
+          set -euo pipefail
+          issues="$RUNNER_TEMP/issues.json"
+          gh label create nightly --color B60205 \
+            --description "Opened and closed by the nightly build" 2>/dev/null || true
+          open="$(gh issue list --label nightly --state open --limit 200 --json number,title)"
+          jq -c --argjson open "$open" '[.[] | select(.title as $t | $open | any(.title == $t) | not)] | .[:10][]' "$issues" \
+            | while read -r item; do
+              jq -r .body <<<"$item" > "$RUNNER_TEMP/issue.md"
+              gh issue create --label nightly --title "$(jq -r .title <<<"$item")" --body-file "$RUNNER_TEMP/issue.md"
+            done
+          jq -r --slurpfile now "$issues" '.[] | select(.title as $t | $now[0] | any(.title == $t) | not) | .number' <<<"$open" \
+            | while read -r number; do
+              gh issue close "$number" --comment "The nightly build no longer finds this."
+            done
+
+  # Keeps the newest KEEP builds per variant with their signatures and reports.
+  # Deletes every other version, also leftovers of failed runs.
   cleanup:
-    needs: [check, publish]
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       packages: write
     env:
-      IMAGE: ${{ needs.check.outputs.image }}
       KEEP: 3
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -268,6 +557,13 @@ jobs:
           [ -n "$keep" ] || { echo "nothing to keep; refusing to prune" >&2; exit 1; }
           protected=$(for d in $keep; do echo "$d"
             docker buildx imagetools inspect --raw "$IMAGE@$d" | jq -r '.manifests[]?.digest'; done | sort -u)
+          # Signatures, SBOMs and reports hang off a tag named after the digest they describe.
+          for d in $protected; do
+            while IFS=$'\t' read -r _ name tags; do
+              case ",$tags" in *",${d/:/-}"*) ;; *) continue ;; esac
+              protected+=$'\n'"$name"$'\n'"$(docker buildx imagetools inspect --raw "$IMAGE@$name" | jq -r '.manifests[]?.digest')"
+            done < versions.tsv
+          done
           echo "Protected:"; echo "$protected"
           while IFS=$'\t' read -r id name tags; do
             grep -qxF "$name" <<<"$protected" && continue

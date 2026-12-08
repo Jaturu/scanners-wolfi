@@ -1,26 +1,9 @@
 # syntax=docker/dockerfile:1
-ARG TRIVY_VERSION=latest
-ARG GRYPE_VERSION=latest
-ARG SYFT_VERSION=latest
-ARG BASE_IMAGE=debian:trixie-slim
-
-# Tool binaries for the TARGET architecture (end up in the final image)
-FROM ghcr.io/aquasecurity/trivy:${TRIVY_VERSION} AS trivy-bin
-FROM ghcr.io/anchore/grype:${GRYPE_VERSION}      AS grype-bin
-# Syft needs no database, so it has no host-side copy and no DB stage.
-FROM ghcr.io/anchore/syft:${SYFT_VERSION}        AS syft-bin
-
-# Tool binaries for the BUILD host (DB download runs natively, never under QEMU)
-FROM --platform=$BUILDPLATFORM ghcr.io/aquasecurity/trivy:${TRIVY_VERSION} AS trivy-host
-FROM --platform=$BUILDPLATFORM ghcr.io/anchore/grype:${GRYPE_VERSION}      AS grype-host
+# Adds the databases to the Wolfi image that image/build.sh makes. That image is
+# the build context "base", so use image/build.sh load to build locally.
 
 # ---- DB download stage (arch-independent output) ----
-FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS db
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
- && rm -rf /var/lib/apt/lists/*
-COPY --from=trivy-host /usr/local/bin/trivy /usr/local/bin/trivy
-COPY --from=grype-host /grype              /usr/local/bin/grype
+FROM base AS db
 # CI pins these to the exact versions it fingerprinted; a change busts the cache.
 # Defaults (latest, unverified) are for local builds.
 ARG TRIVY_DB_REPO=ghcr.io/aquasecurity/trivy-db:2
@@ -49,17 +32,8 @@ RUN trivy image --cache-dir /opt/scanners/trivy --download-db-only --no-progress
  && chmod -R a+rwX /opt/scanners
 
 # ---- slim: tools + Trivy vuln DB + Grype DB (no Java DB) ----
-FROM ${BASE_IMAGE} AS slim
-ARG TRIVY_VERSION
-ARG GRYPE_VERSION
-ARG SYFT_VERSION
-RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
- && rm -rf /var/lib/apt/lists/* \
- && mkdir -p -m 0777 /opt/scanners/trivy
-COPY --from=trivy-bin /usr/local/bin/trivy /usr/local/bin/trivy
-COPY --from=grype-bin /grype              /usr/local/bin/grype
-COPY --from=syft-bin  /syft               /usr/local/bin/syft
+FROM base AS slim
+RUN mkdir -p -m 0777 /opt/scanners/trivy
 COPY --from=db /opt/scanners/trivy/db /opt/scanners/trivy/db
 COPY --from=db /opt/scanners/grype /opt/scanners/grype
 COPY --from=db /opt/scanners/trivy/policy /opt/scanners/trivy/policy
@@ -74,13 +48,16 @@ ENV TRIVY_CACHE_DIR=/opt/scanners/trivy \
     GRYPE_CHECK_FOR_APP_UPDATE=false \
     SYFT_CHECK_FOR_APP_UPDATE=false
 
+ARG TRIVY_VERSION=
+ARG GRYPE_VERSION=
+ARG SYFT_VERSION=
 LABEL org.opencontainers.image.title="scanners" \
-      org.opencontainers.image.description="Trivy, Grype and Syft, with pre-baked vulnerability databases" \
+      org.opencontainers.image.description="Trivy, Grype and Syft on Wolfi, with pre-baked vulnerability databases" \
+      org.opencontainers.image.source="https://github.com/Jaturu/scanners-wolfi" \
       io.scanners.trivy-version="${TRIVY_VERSION}" \
       io.scanners.grype-version="${GRYPE_VERSION}" \
       io.scanners.syft-version="${SYFT_VERSION}"
 
-RUN trivy --version && grype version && syft version
 WORKDIR /work
 CMD ["bash"]
 

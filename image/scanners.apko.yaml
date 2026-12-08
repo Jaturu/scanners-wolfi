@@ -1,0 +1,26 @@
+# Everything except the databases, which the Dockerfile adds.
+# The key list is filled in by image/build.sh.
+contents:
+  repositories:
+    - https://packages.wolfi.dev/os
+    - '@local /work/packages'
+  keyring:
+    - https://packages.wolfi.dev/os/wolfi-signing.rsa.pub
+    # @KEYS@ one melange key per architecture, from image/build.sh
+  packages:
+    - wolfi-baselayout
+    - ca-certificates-bundle
+    - grype
+    - syft
+    - trivy@local
+    # A shell for callers that use sh -c. GitHub Actions job containers also
+    # need bash, and libstdc++ for the Node.js that the runner mounts.
+    - bash
+    - busybox
+    - libstdc++
+
+cmd: bash
+
+archs:
+  - x86_64
+  - aarch64
