@@ -57,7 +57,7 @@ is repeated offline before it is released, and
 | `ghcr.io/anchore/grype:v0.122.1` | 0 | 1 | 1 | 0 |
 | `ghcr.io/anchore/syft:v1.57.2` | 0 | 1 | 1 | 0 |
 
-Known vulnerabilities for linux/amd64 found by Grype on 2026-12-09. Each one counts once. The first row has all three tools, and `slim` has the same packages. The others are the images each project publishes for its own tool. [Full findings](docs/security-status.md) from Grype and Trivy.
+Known vulnerabilities for linux/amd64 found by Grype on 2026-12-11. Each one counts once. The first row has all three tools, and `slim` has the same packages. The others are the images each project publishes for its own tool. [Full findings](docs/security-status.md) from Grype and Trivy.
 <!-- security-table:end -->
 
 ## Usage
