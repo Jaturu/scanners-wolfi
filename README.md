@@ -20,8 +20,8 @@ rebuilt every night when a tool, a database or a Wolfi package has changed.
 <!-- image-tags:start -->
 | Tag | Trivy | Grype | Syft | Trivy Java database | Base |
 |---|---|---|---|---|---|
-| `latest` | 0.77.0 | 0.122.1 | 1.57.2 | Yes | Wolfi |
-| `slim` | 0.77.0 | 0.122.1 | 1.57.2 | No | Wolfi |
+| `latest` | 0.77.0 | 0.122.1 | 1.58.0 | Yes | Wolfi |
+| `slim` | 0.77.0 | 0.122.1 | 1.58.0 | No | Wolfi |
 <!-- image-tags:end -->
 
 Both have the Trivy vulnerability database, the Trivy checks bundle and the Grype
@@ -52,12 +52,12 @@ is repeated offline before it is released, and
 <!-- security-table:start -->
 | Image | Critical | High | Medium | Low |
 |---|---|---|---|---|
-| **`ghcr.io/jaturu/scanners:latest`** | **0** | **3** | **0** | **0** |
-| `ghcr.io/aquasecurity/trivy:0.77.0` | 0 | 7 | 7 | 1 |
-| `ghcr.io/anchore/grype:v0.122.1` | 0 | 5 | 1 | 1 |
-| `ghcr.io/anchore/syft:v1.57.2` | 0 | 5 | 1 | 1 |
+| `ghcr.io/jaturu/scanners:latest` | 0 | 6 | 0 | 1 |
+| `ghcr.io/aquasecurity/trivy:0.77.0` | 0 | 9 | 8 | 1 |
+| `ghcr.io/anchore/grype:v0.122.1` | 0 | 5 | 2 | 1 |
+| **`ghcr.io/anchore/syft:v1.58.0`** | **0** | **1** | **0** | **0** |
 
-Known vulnerabilities for linux/amd64 found by Grype on 2026-12-16. Each one counts once. The first row has all three tools, and `slim` has the same packages. The others are the images each project publishes for its own tool. [Full findings](docs/security-status.md) from Grype and Trivy.
+Known vulnerabilities for linux/amd64 found by Grype on 2026-12-17. Each one counts once. The first row has all three tools, and `slim` has the same packages. The others are the images each project publishes for its own tool. [Full findings](docs/security-status.md) from Grype and Trivy.
 <!-- security-table:end -->
 
 ## Usage
