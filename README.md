@@ -52,12 +52,12 @@ is repeated offline before it is released, and
 <!-- security-table:start -->
 | Image | Critical | High | Medium | Low |
 |---|---|---|---|---|
-| `ghcr.io/jaturu/scanners:latest` | 0 | 5 | 0 | 1 |
+| `ghcr.io/jaturu/scanners:latest` | 0 | 3 | 0 | 1 |
 | `ghcr.io/aquasecurity/trivy:0.77.0` | 0 | 11 | 8 | 1 |
 | **`ghcr.io/anchore/grype:v0.124.0`** | **0** | **1** | **0** | **0** |
 | **`ghcr.io/anchore/syft:v1.58.0`** | **0** | **1** | **0** | **0** |
 
-Known vulnerabilities for linux/amd64 found by Grype on 2026-12-19. Each one counts once. The first row has all three tools, and `slim` has the same packages. The others are the images each project publishes for its own tool. [Full findings](docs/security-status.md) from Grype and Trivy.
+Known vulnerabilities for linux/amd64 found by Grype on 2026-12-20. Each one counts once. The first row has all three tools, and `slim` has the same packages. The others are the images each project publishes for its own tool. [Full findings](docs/security-status.md) from Grype and Trivy.
 <!-- security-table:end -->
 
 ## Usage
